@@ -1,38 +1,45 @@
 /* ==========================================================================
    LAUNCHPAD HACKATHON — simple backend
-   Saves registration form submissions to data/registrations.json
-   No external database needed — file-based storage, good for learning
-   and small events. Swap readData()/writeData() for a real DB later.
+   Saves registration form submissions to a real SQLite database
+   (data/launchpad.db) using Node's built-in node:sqlite module —
+   no extra install, no separate database server needed.
    ========================================================================== */
 
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-const DATA_FILE = path.join(__dirname, 'data', 'registrations.json');
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'launchpad.db');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(DB_FILE);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS registrations (
+    id          TEXT PRIMARY KEY,
+    teamName    TEXT NOT NULL,
+    leaderName  TEXT NOT NULL,
+    email       TEXT NOT NULL UNIQUE,
+    college     TEXT,
+    track       TEXT,
+    members     TEXT,
+    submittedAt TEXT NOT NULL
+  )
+`);
 
 app.use(cors());
 app.use(express.json());
-
-/* ---------- tiny file-based "database" ---------- */
-function readData() {
-  if (!fs.existsSync(DATA_FILE)) return [];
-  const raw = fs.readFileSync(DATA_FILE, 'utf-8').trim();
-  return raw ? JSON.parse(raw) : [];
-}
-function writeData(data) {
-  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-}
 
 /* ---------- routes ---------- */
 
 // health check — open http://localhost:4000/api/health in a browser to test
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, message: 'Backend is running' });
+  res.json({ ok: true, message: 'Backend is running (SQLite)' });
 });
 
 // submit a registration (called by the form on index.html)
@@ -43,10 +50,11 @@ app.post('/api/register', (req, res) => {
     return res.status(400).json({ error: 'teamName, leaderName and email are required.' });
   }
 
-  const data = readData();
+  const existing = db
+    .prepare('SELECT id FROM registrations WHERE LOWER(email) = LOWER(?)')
+    .get(String(email).trim());
 
-  // simple duplicate check by email
-  if (data.some(r => r.email.toLowerCase() === String(email).toLowerCase())) {
+  if (existing) {
     return res.status(409).json({ error: 'This email has already registered a team.' });
   }
 
@@ -61,8 +69,10 @@ app.post('/api/register', (req, res) => {
     submittedAt: new Date().toISOString()
   };
 
-  data.push(entry);
-  writeData(data);
+  db.prepare(`
+    INSERT INTO registrations (id, teamName, leaderName, email, college, track, members, submittedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(entry.id, entry.teamName, entry.leaderName, entry.email, entry.college, entry.track, entry.members, entry.submittedAt);
 
   res.status(201).json({ message: 'Registered successfully!', entry });
 });
@@ -70,10 +80,12 @@ app.post('/api/register', (req, res) => {
 // list all registrations — simple "admin view"
 // open http://localhost:4000/api/registrations in a browser to see submissions
 app.get('/api/registrations', (req, res) => {
-  res.json(readData());
+  const rows = db.prepare('SELECT * FROM registrations ORDER BY submittedAt DESC').all();
+  res.json(rows);
 });
 
 app.listen(PORT, () => {
   console.log(`✅ Launchpad backend running at http://localhost:${PORT}`);
+  console.log(`   Database file: ${DB_FILE}`);
   console.log(`   Try it: http://localhost:${PORT}/api/health`);
 });
